@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Timer — 3 Minutes</title>
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; }
+  html, body { width:100%; height:100%; background:#2C4A3E; font-family:'Arial Black',Arial,sans-serif; overflow:hidden; }
+  #wrap { width:100%; height:100%; min-height:500px; display:flex; flex-direction:column; align-items:center; justify-content:center; position:relative; overflow:hidden; }
+  .deco { position:absolute; border-radius:50%; pointer-events:none; }
+  .d1 { width:38%; padding-top:38%; top:-10%; right:-8%; background:#C2622D; opacity:0.22; }
+  .d2 { width:26%; padding-top:26%; bottom:-8%; left:-5%; background:#D4A017; opacity:0.22; }
+  .d3 { width:18%; padding-top:18%; top:55%; right:6%; background:#1A3028; }
+  .d4 { width:10%; padding-top:10%; top:10%; left:6%; background:#1A3028; }
+  #ring-wrap { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); width:min(55vw,55vh); height:min(55vw,55vh); pointer-events:none; }
+  #ring-wrap svg { width:100%; height:100%; }
+  #content { position:relative; z-index:2; display:flex; flex-direction:column; align-items:center; }
+  #label { font-family:Arial,sans-serif; font-size:clamp(11px,1.4vw,17px); letter-spacing:6px; color:#5C7A6B; font-weight:normal; margin-bottom:8px; }
+  #timer { font-size:clamp(72px,16vw,180px); font-weight:900; color:#F5EDD6; letter-spacing:-3px; line-height:1; transition:color 0.6s; }
+  #timer.urgent { color:#C2622D; }
+  #timer.done { color:#5C7A6B; }
+  #sub { font-family:Arial,sans-serif; font-size:clamp(13px,1.8vw,20px); color:#5C7A6B; font-style:italic; margin-top:14px; min-height:28px; text-align:center; }
+  #controls { display:flex; gap:14px; margin-top:40px; }
+  .btn { background:transparent; border:1.5px solid #5C7A6B; color:#F5EDD6; font-family:Arial,sans-serif; font-size:clamp(11px,1.3vw,15px); padding:9px 28px; border-radius:50px; cursor:pointer; letter-spacing:2px; transition:all 0.2s; }
+  .btn:hover { border-color:#F5EDD6; background:rgba(245,237,214,0.07); }
+  .btn.primary { border-color:#D4A017; color:#D4A017; }
+  .btn.primary:hover { background:rgba(212,160,23,0.1); }
+  .btn.primary.active { border-color:#5C7A6B; color:#5C7A6B; }
+  #music-btn { position:absolute; bottom:20px; right:24px; background:transparent; border:1px solid #3D6458; color:#5C7A6B; font-family:Arial,sans-serif; font-size:12px; padding:6px 16px; border-radius:50px; cursor:pointer; letter-spacing:1px; transition:all 0.2s; z-index:10; }
+  #music-btn:hover { color:#F5EDD6; border-color:#F5EDD6; }
+  #hint { position:absolute; bottom:20px; left:24px; font-family:Arial,sans-serif; font-size:11px; color:#3D6458; letter-spacing:1px; }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <div class="deco d1"></div>
+  <div class="deco d2"></div>
+  <div class="deco d3"></div>
+  <div class="deco d4"></div>
+  <div id="ring-wrap">
+    <svg viewBox="0 0 520 520">
+      <circle cx="260" cy="260" r="230" fill="none" stroke="#1A3028" stroke-width="8"/>
+      <circle id="ring" cx="260" cy="260" r="230" fill="none" stroke="#D4A017" stroke-width="8"
+        stroke-linecap="round" stroke-dasharray="1445" stroke-dashoffset="0"
+        transform="rotate(-90 260 260)" style="transition:stroke-dashoffset 1s linear,stroke 0.6s;"/>
+    </svg>
+  </div>
+  <div id="content">
+    <div id="label">T I M E R</div>
+    <div id="timer">3:00</div>
+    <div id="sub">click start when you're ready</div>
+    <div id="controls">
+      <button class="btn primary" id="start-btn" onclick="handleStart()">▶ start</button>
+      <button class="btn" onclick="resetTimer()">↺ reset</button>
+    </div>
+  </div>
+  <button id="music-btn" onclick="toggleMusic()">♫ music on</button>
+  <div id="hint">space = start · r = reset · m = music</div>
+</div>
+
+<script>
+const TOTAL=180;
+let remaining=TOTAL,interval=null,running=false,musicEnabled=false;
+let actx=null,masterGain=null,nodes=[],loopTo=null;
+
+function initAudio(){
+  if(actx)return;
+  actx=new(window.AudioContext||window.webkitAudioContext)();
+  masterGain=actx.createGain();
+  masterGain.gain.setValueAtTime(0,actx.currentTime);
+  masterGain.connect(actx.destination);
+}
+
+function fadeGain(target,dur){
+  masterGain.gain.cancelScheduledValues(actx.currentTime);
+  masterGain.gain.setValueAtTime(masterGain.gain.value,actx.currentTime);
+  masterGain.gain.linearRampToValueAtTime(target,actx.currentTime+dur);
+}
+
+function stopNodes(){
+  nodes.forEach(n=>{try{n.stop(actx.currentTime+0.1);}catch(e){}});
+  nodes=[];
+  if(loopTo){clearTimeout(loopTo);loopTo=null;}
+}
+
+// Soft rhodes-like tone: sine + slight detuned sine + fast tremolo
+function rhodes(freq, t, dur, peak){
+  const o1=actx.createOscillator(), o2=actx.createOscillator();
+  const g=actx.createGain();
+  // tremolo LFO
+  const lfo=actx.createOscillator(), lfoG=actx.createGain();
+  lfo.frequency.value=5.2; lfoG.gain.value=0.008;
+  lfo.connect(lfoG); lfoG.connect(g.gain);
+  lfo.start(t); lfo.stop(t+dur+0.1);
+  nodes.push(lfo);
+
+  o1.type='sine'; o1.frequency.value=freq;
+  o2.type='sine'; o2.frequency.value=freq*2.003; // slight detune for warmth
+  const g2=actx.createGain(); g2.gain.value=0.18;
+  o1.connect(g); o2.connect(g2); g2.connect(g);
+  // fast attack, medium decay, soft release — rhodes character
+  g.gain.setValueAtTime(0,t);
+  g.gain.linearRampToValueAtTime(peak,t+0.015);
+  g.gain.exponentialRampToValueAtTime(peak*0.55,t+0.12);
+  g.gain.setValueAtTime(peak*0.55,t+dur*0.7);
+  g.gain.linearRampToValueAtTime(0,t+dur);
+  g.connect(masterGain);
+  o1.start(t); o1.stop(t+dur+0.1);
+  o2.start(t); o2.stop(t+dur+0.1);
+  nodes.push(o1,o2,g2);
+}
+
+// Warm sine bass with slight portamento feel
+function bass(freq,t,dur,peak){
+  const o=actx.createOscillator(),g=actx.createGain();
+  o.type='sine'; o.frequency.setValueAtTime(freq*1.015,t);
+  o.frequency.linearRampToValueAtTime(freq,t+0.04);
+  g.gain.setValueAtTime(0,t);
+  g.gain.linearRampToValueAtTime(peak,t+0.03);
+  g.gain.setValueAtTime(peak*0.7,t+dur*0.5);
+  g.gain.linearRampToValueAtTime(0,t+dur);
+  o.connect(g); g.connect(masterGain);
+  o.start(t); o.stop(t+dur+0.05);
+  nodes.push(o);
+}
+
+// Soft brushed hi-hat: noise burst shaped with short envelope
+function hat(t, peak){
+  const buf=actx.createBuffer(1,actx.sampleRate*0.08,actx.sampleRate);
+  const d=buf.getChannelData(0);
+  for(let i=0;i<d.length;i++) d[i]=(Math.random()*2-1);
+  const src=actx.createBufferSource();
+  src.buffer=buf;
+  const filt=actx.createBiquadFilter();
+  filt.type='highpass'; filt.frequency.value=8000;
+  const g=actx.createGain();
+  g.gain.setValueAtTime(peak,t);
+  g.gain.exponentialRampToValueAtTime(0.0001,t+0.07);
+  src.connect(filt); filt.connect(g); g.connect(masterGain);
+  src.start(t); src.stop(t+0.09);
+  nodes.push(src);
+}
+
+// Soft kick: low sine thump
+function kick(t,peak){
+  const o=actx.createOscillator(),g=actx.createGain();
+  o.type='sine';
+  o.frequency.setValueAtTime(160,t);
+  o.frequency.exponentialRampToValueAtTime(45,t+0.12);
+  g.gain.setValueAtTime(peak,t);
+  g.gain.exponentialRampToValueAtTime(0.0001,t+0.22);
+  o.connect(g); g.connect(masterGain);
+  o.start(t); o.stop(t+0.25);
+  nodes.push(o);
+}
+
+function playLoop(t, count){
+  if(!musicEnabled) return;
+
+  // 4/4 at ~88bpm — gentle, forward-moving but never hectic
+  const bpm=88, beat=60/bpm, bar=beat*4;
+
+  // Jazz-inflected chord voicings — Fmaj7, Am7, Dm7, G7 (I-iii-vi-V feel)
+  // All voiced in a warm mid register
+  const chords=[
+    [174.6,220.0,261.6,329.6,392.0],  // Fmaj7
+    [220.0,261.6,329.6,392.0,493.9],  // Am7
+    [146.8,184.9,220.0,293.7,369.9],  // Dm7
+    [196.0,246.9,293.7,370.0,440.0],  // G7
+  ];
+  const bassNotes=[87.3, 110.0, 73.4, 98.0]; // F2 A2 D2 G2
+
+  const ci=count%4;
+  const chord=chords[ci];
+
+  // Strum chord notes with slight time offset for realism
+  chord.forEach((f,i)=>{
+    rhodes(f, t+i*0.014, bar*0.88, 0.038);
+  });
+
+  // Syncopated bass: beat 1 and offbeat of beat 2
+  bass(bassNotes[ci], t,            beat*0.45, 0.11);
+  bass(bassNotes[ci], t+beat*1.5,   beat*0.35, 0.085);
+  bass(bassNotes[ci], t+beat*2.75,  beat*0.4,  0.09);
+
+  // Kick: beat 1 and beat 3 (laid back)
+  kick(t,          0.09);
+  kick(t+beat*2,   0.07);
+
+  // Hats: gentle 8th note pattern with some skipped for swing feel
+  const hatPattern=[0,0.5,1,1.5,2,2.5,3,3.5];
+  const skip=[1,3,5]; // skip these for syncopation
+  hatPattern.forEach((b,i)=>{
+    if(!skip.includes(i)) hat(t+b*beat, 0.022+(i%2)*0.006);
+  });
+
+  // Sparse melody: just a few long tones floating above — not a tune, more texture
+  // Rises and falls gently, doesn't repeat exactly
+  const melNotes=[
+    [392.0, beat*0.5,  beat*1.6],
+    [440.0, beat*2.2,  beat*1.4],
+    [369.9, beat*3.1,  beat*0.9],
+  ];
+  const melShift=[0,4,-4,7,-7][count%5]; // small transposition variation each bar
+  melNotes.forEach(([f,offset,dur])=>{
+    rhodes(f * Math.pow(2, melShift/12), t+offset, dur, 0.025);
+  });
+
+  loopTo=setTimeout(()=>playLoop(actx.currentTime+0.12, count+1), (bar-0.3)*1000);
+}
+
+function playEndBeeps(){
+  initAudio();
+  // Three warm soft beeps then a gentle long tone — not harsh
+  [[659.3,0,0.3],[783.9,0.4,0.3],[1046.5,0.8,0.5],[1046.5,1.5,1.1]].forEach(([f,bt,dur])=>{
+    const o=actx.createOscillator(),g=actx.createGain();
+    o.type='sine'; o.frequency.value=f;
+    const t=actx.currentTime+bt;
+    g.gain.setValueAtTime(0,t);
+    g.gain.linearRampToValueAtTime(0.14,t+0.03);
+    g.gain.setValueAtTime(0.14,t+dur*0.6);
+    g.gain.linearRampToValueAtTime(0,t+dur);
+    o.connect(g); g.connect(actx.destination);
+    o.start(t); o.stop(t+dur+0.05);
+  });
+}
+
+function startMusic(){ initAudio(); stopNodes(); fadeGain(0.82,1.8); playLoop(actx.currentTime+0.2,0); }
+function stopMusic(){ if(!actx)return; fadeGain(0,1.0); if(loopTo){clearTimeout(loopTo);loopTo=null;} }
+
+function toggleMusic(){
+  musicEnabled=!musicEnabled;
+  document.getElementById('music-btn').textContent=musicEnabled?'♫ music off':'♫ music on';
+  if(musicEnabled&&running) startMusic();
+  else if(musicEnabled) initAudio();
+  else stopMusic();
+}
+
+function fmt(s){return`${Math.floor(s/60)}:${(s%60).toString().padStart(2,'0')}`;}
+
+function updateRing(rem){
+  const offset=1445*(1-rem/TOTAL);
+  const r=document.getElementById('ring');
+  r.setAttribute('stroke-dashoffset',offset);
+  r.style.stroke=rem<=30?'#C2622D':'#D4A017';
+}
+
+function handleStart(){
+  if(running)return;
+  running=true;
+  document.getElementById('start-btn').textContent='● running';
+  document.getElementById('start-btn').classList.add('active');
+  document.getElementById('sub').textContent='find your person and go!';
+  if(musicEnabled) startMusic();
+  interval=setInterval(()=>{
+    remaining--;
+    document.getElementById('timer').textContent=fmt(remaining);
+    updateRing(remaining);
+    if(remaining===30){ document.getElementById('sub').textContent='30 seconds left...'; document.getElementById('timer').classList.add('urgent'); }
+    if(remaining===10) document.getElementById('sub').textContent='wrap it up!';
+    if(remaining<=0){
+      clearInterval(interval); running=false;
+      stopMusic(); playEndBeeps();
+      document.getElementById('timer').textContent='0:00';
+      document.getElementById('timer').classList.remove('urgent');
+      document.getElementById('timer').classList.add('done');
+      document.getElementById('sub').textContent="time's up — nice work!";
+      document.getElementById('start-btn').textContent='▶ start';
+      document.getElementById('start-btn').classList.remove('active');
+      updateRing(0);
+    }
+  },1000);
+}
+
+function resetTimer(){
+  clearInterval(interval); running=false; remaining=TOTAL;
+  document.getElementById('timer').textContent='3:00';
+  document.getElementById('timer').classList.remove('urgent','done');
+  document.getElementById('sub').textContent="click start when you're ready";
+  document.getElementById('start-btn').textContent='▶ start';
+  document.getElementById('start-btn').classList.remove('active');
+  updateRing(TOTAL); stopMusic();
+}
+
+document.addEventListener('keydown',e=>{
+  if(e.key===' '||e.key==='Enter'){e.preventDefault();handleStart();}
+  if(e.key==='r'||e.key==='R')resetTimer();
+  if(e.key==='m'||e.key==='M')toggleMusic();
+});
+</script>
+</body>
+</html>
